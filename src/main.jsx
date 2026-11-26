@@ -46,6 +46,7 @@ function App() {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('All')
   const [runMessage, setRunMessage] = useState('')
+  const [runOutput, setRunOutput] = useState('')
   const [activeTab, setActiveTab] = useState('Overview')
   const [filterOpen, setFilterOpen] = useState(false)
   const [minimumScore, setMinimumScore] = useState(0)
@@ -64,7 +65,6 @@ function App() {
       }
       if (!response.ok) throw new Error('API unavailable')
       setDashboard(await response.json())
-      setAuthenticated(true)
       setAuthError('')
     } catch {
       setAuthError('Could not connect to the backend.')
@@ -73,7 +73,26 @@ function App() {
     }
   }
 
-  useEffect(() => { load() }, [])
+  const checkSession = async () => {
+    setLoading(true)
+    try {
+      const response = await fetch(`${API_URL}/api/auth/status`, { credentials: 'include' })
+      if (!response.ok) throw new Error('Could not check login status')
+      const data = await response.json()
+      setAuthenticated(data.authenticated === true)
+      if (data.authenticated === true) {
+        await load()
+      } else {
+        setDashboard(null)
+      }
+    } catch {
+      setAuthError('Could not connect to the backend.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { checkSession() }, [])
 
   const login = async (event) => {
     event.preventDefault()
@@ -102,6 +121,7 @@ function App() {
   const runAgent = async () => {
     setRunning(true)
     setRunMessage('')
+    setRunOutput('')
     try {
       const response = await fetch(`${API_URL}/api/run`, {
         method: 'POST',
@@ -110,7 +130,29 @@ function App() {
         body: JSON.stringify({ mode: 'live', limit: 10, no_draft: false, send_email: emailOnRun }),
       })
       const data = await response.json()
-      setRunMessage(data.ok ? 'Run completed successfully' : 'Run completed with warnings')
+      if (response.status === 401) {
+        setAuthenticated(false)
+        setDashboard(null)
+        setRunMessage('Your session expired. Sign in again to run a search.')
+        return
+      }
+      if (!response.ok) {
+        setRunMessage(data.detail || `Search request failed (${response.status}).`)
+        return
+      }
+      const output = String(data.output || '')
+      setRunOutput(output)
+      if (!data.ok) {
+        setRunMessage('Search failed. Check the run details.')
+      } else if (output.includes('! email failed')) {
+        setRunMessage('Search finished, but email delivery failed. Check the run details.')
+      } else if (emailOnRun && output.includes('mailed ->')) {
+        setRunMessage('Search finished and the digest email was sent.')
+      } else if (emailOnRun) {
+        setRunMessage('Search finished, but no email confirmation was returned. Check the run details.')
+      } else {
+        setRunMessage('Search finished. Email sending is turned off.')
+      }
       await load()
     } catch {
       setRunMessage('Backend is unavailable. Start the API or check VITE_API_URL.')
@@ -215,7 +257,12 @@ function App() {
         </header>
 
         {authError && <div className="run-message">{authError}</div>}
-        {runMessage && <div className="run-message">{runMessage}</div>}
+        {runMessage && (
+          <div className="run-message">
+            <strong>{runMessage}</strong>
+            {runOutput && <details><summary>Run details</summary><pre>{runOutput}</pre></details>}
+          </div>
+        )}
 
         {activeTab === 'Overview' && (
           <>
